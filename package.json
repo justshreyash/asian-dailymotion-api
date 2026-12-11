@@ -12,7 +12,8 @@
     "test:upload": "tsx scripts/test-upload.ts",
     "seed:accounts": "tsx scripts/seed-accounts.ts",
     "db:init": "tsx scripts/init-db.ts",
-    "upload:playmate": "tsx scripts/upload-playmate.ts"
+    "upload:turbovio": "tsx scripts/upload-turbovio.ts",
+    "audit:coverage": "tsx scripts/audit-coverage.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",

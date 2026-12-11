@@ -30,10 +30,12 @@ export async function GET(
   if (title.kind === 'movie') {
     const video = await getVideoByLookup(tmdbId);
     
-    if (video && video.upload_status === 'uploaded' && video.dm_video_id) {
-      const isPlaymate = video.provider === 'playmate' || video.dm_video_url?.includes('playmate.to');
-      const embedUrl = video.embed_url || (isPlaymate
-        ? `https://playmate.to/embed/${video.dm_video_id}`
+    const isDeadPlaymate = video && (video.provider === 'playmate' || video.dm_video_url?.includes('playmate.to'));
+    if (video && video.upload_status === 'uploaded' && video.dm_video_id && !isDeadPlaymate) {
+      const isTurbovio = video.provider === 'turbovio' || video.dm_video_url?.includes('turbovio.com');
+      const playerBase = (process.env.TURBOVIO_PLAYER_DOMAIN || 'https://turbovio.com/e').replace(/\/+$/, '');
+      const embedUrl = video.embed_url || (isTurbovio
+        ? `${playerBase}/${video.dm_video_id}`
         : `https://geo.dailymotion.com/player.html?video=${video.dm_video_id}`);
 
       return NextResponse.json({
@@ -41,7 +43,7 @@ export async function GET(
         title: title.title,
         is_movie: true,
         status: 'ready',
-        provider: isPlaymate ? 'playmate' : 'dailymotion',
+        provider: isTurbovio ? 'turbovio' : 'dailymotion',
         dm_video_id: video.dm_video_id,
         dm_video_url: video.dm_video_url,
         dm_embed_url: embedUrl,
@@ -80,7 +82,14 @@ export async function GET(
 
   // 2. SERIES HANDLING (Summary of all seasons and uploaded episodes)
   const videos = await getVideosByTmdbId(tmdbId);
-  const uploadedVideos = videos.filter(v => v.upload_status === 'uploaded' && v.dm_video_id);
+  const uploadedVideos = videos.filter(v =>
+    v.upload_status === 'uploaded' &&
+    v.dm_video_id &&
+    v.provider !== 'playmate' &&
+    !v.dm_video_url?.includes('playmate.to')
+  );
+
+  const playerBase = (process.env.TURBOVIO_PLAYER_DOMAIN || 'https://turbovio.com/e').replace(/\/+$/, '');
 
   return NextResponse.json({
     tmdb_id: tmdbId,
@@ -95,14 +104,14 @@ export async function GET(
     total_episodes: title.total_episodes,
     uploaded_episodes_count: uploadedVideos.length,
     episodes: uploadedVideos.map(v => {
-      const isPlaymate = v.provider === 'playmate' || v.dm_video_url?.includes('playmate.to');
-      const embedUrl = v.embed_url || (isPlaymate
-        ? `https://playmate.to/embed/${v.dm_video_id}`
+      const isTurbovio = v.provider === 'turbovio' || v.dm_video_url?.includes('turbovio.com');
+      const embedUrl = v.embed_url || (isTurbovio
+        ? `${playerBase}/${v.dm_video_id}`
         : `https://geo.dailymotion.com/player.html?video=${v.dm_video_id}`);
       return {
         season: v.season,
         episode: v.episode,
-        provider: isPlaymate ? 'playmate' : 'dailymotion',
+        provider: isTurbovio ? 'turbovio' : 'dailymotion',
         dm_video_id: v.dm_video_id,
         dm_video_url: v.dm_video_url,
         dm_embed_url: embedUrl,

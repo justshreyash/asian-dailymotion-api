@@ -25,6 +25,8 @@ export async function GET(request: NextRequest) {
       stats,
       accounts,
       serverTime: new Date().toISOString(),
+    }, {
+      headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
     });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });

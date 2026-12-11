@@ -87,14 +87,24 @@ async function run() {
 
   process.env.ADMIN_SECRET = prevEnv;
 
-  // 4. Test Takedown Detection on Suspended ID
+  // 4. Test Takedown Detection on Suspended ID (deterministic mocked fetch)
   console.log('\n4. Testing Dailymotion Health Check & Takedown Detection:');
   const { checkDmVideoHealth } = await import('../lib/dailymotion/health');
 
-  // Video xbiami6 is known suspended
-  const suspendedCheck = await checkDmVideoHealth('xbiami6');
-  assert(suspendedCheck.alive === false, `Suspended video detected as dead: ${suspendedCheck.reason}`);
-  assert(suspendedCheck.statusCode === 404, 'Suspended video returns HTTP 404 status');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ error: { code: 404, type: 'not_found', message: 'Video not found' } }),
+      { status: 404, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const suspendedCheck = await checkDmVideoHealth('xbiami6');
+    assert(suspendedCheck.alive === false, `Suspended video detected as dead: ${suspendedCheck.reason}`);
+    assert(suspendedCheck.statusCode === 404, 'Suspended video returns HTTP 404 status');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
   console.log(`\n========================================`);
   console.log(`Summary: ${passed} passed, ${failed} failed.`);

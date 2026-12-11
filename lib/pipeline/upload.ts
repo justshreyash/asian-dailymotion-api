@@ -9,7 +9,7 @@ import { parseReleases, parseAllReleases } from '../scraper/parser';
 import { selectBestReleases } from '../utils/release-picker';
 import { formatDmTitle } from '../utils/title-format';
 import { DmSwarm } from '../dailymotion/swarm';
-import { PlaymateClient } from '../playmate/client';
+import { TurbovioClient } from '../turbovio/client';
 import {
   getAllTitles,
   getVideosByTmdbId,
@@ -18,7 +18,7 @@ import {
   DAILY_UPLOAD_LIMIT,
   upsertVideo,
   updateVideoUpload,
-  updatePlaymateVideoUpload,
+  updateTurbovioVideoUpload,
   updateVideoHold,
   updateVideoError,
   updateTitleStatus,
@@ -382,35 +382,38 @@ async function attemptUpload(
       } else {
         console.log(`      Upload failed: ${result.error}`);
 
-        // Seamless Playmate fallback
-        try {
-          const playmate = new PlaymateClient();
-          console.log(`      ⚡ Attempting Playmate fallback for [${dmTitle}]...`);
-          const pmRes = await playmate.uploadByRemoteUrl(streamInfo.url, {
-            customTitle: dmTitle,
-          });
-          if (pmRes.success && pmRes.fileCode) {
-            await updatePlaymateVideoUpload(dbVideo.id, {
-              fileCode: pmRes.fileCode,
-              embedUrl: pmRes.embedUrl!,
-              sourceUrl: streamInfo.url,
-              resolution: release.resolution,
-            });
-            console.log(`      ✅ Playmate fallback upload success: ${pmRes.fileCode}`);
-            return 'uploaded';
-          }
-        } catch (pmErr) {
-          console.warn(`      ⚠️ Playmate fallback also failed: ${(pmErr as Error).message}`);
-        }
-
-        if (
-          result.error?.includes('Capacity hold') || 
+        const isTemporaryCapacityIssue =
+          result.error?.includes('Capacity hold') ||
           result.error?.includes('requires ~') ||
           result.error?.includes('rate limit') ||
-          result.error?.includes('All DM accounts failed')
-        ) {
-          await updateVideoHold(dbVideo.id, result.error);
+          result.error?.includes('All DM accounts failed');
+
+        if (isTemporaryCapacityIssue) {
+          await updateVideoHold(dbVideo.id, result.error!);
           return 'on_hold';
+        }
+
+        // Turbovio fallback ONLY when the video cannot go to Dailymotion (not temporary capacity/rate-limit)
+        if (process.env.TURBOVIO_API || process.env.TURBOVIO_API_KEY) {
+          try {
+            const turbovio = new TurbovioClient();
+            console.log(`      ⚡ Video rejected by Dailymotion; falling back to Turbovio for [${dmTitle}]...`);
+            const tvRes = await turbovio.uploadByRemoteUrl(streamInfo.url, {
+              title: dmTitle,
+            });
+            if (tvRes.success && tvRes.playCode) {
+              await updateTurbovioVideoUpload(dbVideo.id, {
+                playCode: tvRes.playCode,
+                embedUrl: tvRes.embedUrl!,
+                sourceUrl: streamInfo.url,
+                resolution: release.resolution,
+              });
+              console.log(`      ✅ Turbovio fallback upload success: ${tvRes.playCode}`);
+              return 'uploaded';
+            }
+          } catch (tvErr) {
+            console.warn(`      ⚠️ Turbovio fallback also failed: ${(tvErr as Error).message}`);
+          }
         }
       }
     } catch (e) {

@@ -8,15 +8,22 @@ import { parseDetails, parseAllReleases, extractPageAudioLanguages } from '../sc
 import { meetsAudioCriteria } from '../utils/audio-filter';
 import { upsertTitle } from '../db/queries';
 
-export async function runDiscovery(maxPages = 15) {
+export const ASIAN_DISCOVERY_CATEGORIES = [
+  'korean-drama',
+  'korean-series',
+  'korean-movies',
+  'chinese-drama',
+  'chinese-series',
+  'chinese-movies',
+];
+
+export async function runDiscovery(maxPages = 15, categories = ASIAN_DISCOVERY_CATEGORIES) {
   const client = new FourKHdHubClient();
   let discoveredCount = 0;
 
-  console.log(`\n🔍 Starting Deep Discovery Pipeline (Dramas/Series first, up to ${maxPages} pages per category)...`);
+  console.log(`\n🔍 Starting Deep Discovery Pipeline (Asian Dramas/Series/Movies, up to ${maxPages} pages per category)...`);
 
   let allResults: any[] = [];
-  // Prioritize Korean Drama and Series categories first
-  const categories = ['korean-drama', 'korean-series', 'korean-movies'];
 
   for (const category of categories) {
     console.log(`\n📂 Scraping category: ${category}`);

@@ -47,6 +47,8 @@ export async function GET(request: NextRequest) {
       totalPages: takedownsRes.totalPages,
       accounts,
       stats,
+    }, {
+      headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
     });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });

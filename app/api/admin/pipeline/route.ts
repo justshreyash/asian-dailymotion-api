@@ -56,18 +56,22 @@ export async function POST(request: NextRequest) {
       for (const acc of accounts) {
         try {
           const token = await getDmAccessToken(acc.api_key, acc.api_secret);
-          const videos = await dbAll("SELECT * FROM videos WHERE dm_video_id IS NOT NULL AND dm_account_id = ? AND upload_status = 'uploaded'", [acc.id]);
+          const videos = await dbAll("SELECT * FROM videos WHERE dm_video_id IS NOT NULL AND dm_account_id = ? AND upload_status = 'uploaded' AND COALESCE(provider, 'dailymotion') = 'dailymotion'", [acc.id]);
           
-          for (const v of videos) {
-            const endpoint = `https://partner.api.dailymotion.com/rest/video/${v.dm_video_id}?fields=duration`;
-            const r = await fetch(endpoint, { headers: { Authorization: `Bearer ${token.access_token}` } });
-            if (r.ok) {
-              const d = await r.json();
-              if (d.duration && d.duration > 0) {
-                await dbRun('UPDATE videos SET duration_seconds = ? WHERE id = ?', [d.duration, v.id]);
-                updatedVideos++;
+          const CHUNK = 5;
+          for (let i = 0; i < videos.length; i += CHUNK) {
+            const slice = videos.slice(i, i + CHUNK);
+            await Promise.all(slice.map(async (v) => {
+              const endpoint = `https://partner.api.dailymotion.com/rest/video/${v.dm_video_id}?fields=duration`;
+              const r = await fetch(endpoint, { headers: { Authorization: `Bearer ${token.access_token}` } }).catch(() => null);
+              if (r && r.ok) {
+                const d = await r.json().catch(() => null);
+                if (d?.duration && d.duration > 0) {
+                  await dbRun('UPDATE videos SET duration_seconds = ? WHERE id = ?', [d.duration, v.id]);
+                  updatedVideos++;
+                }
               }
-            }
+            }));
           }
 
           // Calculate today's uploads and durations strictly for this account

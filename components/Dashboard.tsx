@@ -222,7 +222,7 @@ export default function Dashboard() {
   // 1. Lightweight Stats & Accounts Polling (<5ms execution)
   const fetchStats = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/stats', { credentials: 'include' });
+      const res = await fetch('/api/admin/stats', { credentials: 'include', cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (data.stats) setStats(data.stats);
@@ -250,7 +250,7 @@ export default function Dashboard() {
         kind: kind === 'all' ? '' : kind,
         status: status === 'all' ? '' : status,
       });
-      const res = await fetch(`/api/admin/titles?${params.toString()}`, { credentials: 'include' });
+      const res = await fetch(`/api/admin/titles?${params.toString()}`, { credentials: 'include', cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setTitles(data.titles || []);
@@ -288,7 +288,7 @@ export default function Dashboard() {
         params.set('status', status);
       }
 
-      const res = await fetch(`/api/admin/videos?${params.toString()}`, { credentials: 'include' });
+      const res = await fetch(`/api/admin/videos?${params.toString()}`, { credentials: 'include', cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setVideos(data.videos || []);
@@ -311,15 +311,13 @@ export default function Dashboard() {
         page: String(page),
         limit: String(limit),
       });
-      const res = await fetch(`/api/admin/takedowns?${params.toString()}`, { credentials: 'include' });
+      const res = await fetch(`/api/admin/takedowns?${params.toString()}`, { credentials: 'include', cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setTakedowns(data.takedowns || []);
         setTakedownTotal(data.total || 0);
         setTakedownTotalPages(data.totalPages || 1);
         setTakedownPage(data.page || 1);
-        if (data.stats) setStats(data.stats);
-        if (data.accounts) setAccounts(data.accounts);
       }
     } catch (err) {
       console.error('Fetch takedowns failed:', err);
@@ -594,53 +592,114 @@ export default function Dashboard() {
     }
   };
 
-  const [playmateLoading, setPlaymateLoading] = useState<number | 'all' | null>(null);
+  const [turbovioLoading, setTurbovioLoading] = useState<number | 'all' | null>(null);
+  const [coverageLoading, setCoverageLoading] = useState<'scan' | 'ingest' | null>(null);
+  const [coverageReport, setCoverageReport] = useState<{
+    scannedAt: string;
+    totalUniqueOnSite: number;
+    alreadyInDb: number;
+    missingCount: number;
+    categories: Array<{ category: string; onSite: number; inDb: number; missing: number; pagesScanned: number }>;
+    missingTitles: Array<{ slug: string; title: string; category: string }>;
+  } | null>(null);
 
-  const handlePlaymateUpload = async (videoId: number) => {
+  const handleRunCoverageAudit = async (pages = 5) => {
     try {
-      setPlaymateLoading(videoId);
-      triggerToast('Dispatching video to Playmate fallback hosting (mult-audio)...', 'info');
-      const res = await fetch('/api/admin/playmate', {
+      setCoverageLoading('scan');
+      triggerToast(`Scanning 4KHDHub Asian categories (${pages} pages/category)...`, 'info');
+      const res = await fetch(`/api/admin/coverage?pages=${pages}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setCoverageReport(data);
+        triggerToast(`Coverage audit complete: ${data.missingCount} missing Asian titles found.`, 'success');
+      } else {
+        triggerToast(data.error || 'Coverage audit failed.', 'error');
+      }
+    } catch (err) {
+      triggerToast(`Coverage audit failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setCoverageLoading(null);
+    }
+  };
+
+  const handleIngestMissingCoverage = async (pages = 5, maxIngest = 25) => {
+    try {
+      setCoverageLoading('ingest');
+      triggerToast(`Ingesting up to ${maxIngest} missing Asian titles from 4KHDHub...`, 'info');
+      const res = await fetch('/api/admin/coverage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ pages, maxIngest }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        triggerToast(
+          `Ingested ${data.ingestResult?.added || 0} missing titles (skipped ${data.ingestResult?.skippedAudio || 0} audio, ${data.ingestResult?.skippedPreMinYear || 0} pre-2024).`,
+          'success'
+        );
+        refreshActiveTabData();
+        handleRunCoverageAudit(pages);
+      } else {
+        triggerToast(data.error || 'Coverage ingest failed.', 'error');
+      }
+    } catch (err) {
+      triggerToast(`Coverage ingest failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setCoverageLoading(null);
+    }
+  };
+
+  const handleTurbovioUpload = async (videoId: number) => {
+    try {
+      setTurbovioLoading(videoId);
+      triggerToast('Dispatching non-Dailymotion video to Turbovio fallback hosting...', 'info');
+      const res = await fetch('/api/admin/turbovio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ videoIds: [videoId] }),
       });
       const data = await res.json();
       if (data.status === 'success' && data.result?.uploaded > 0) {
-        triggerToast('Video successfully uploaded to Playmate!', 'success');
+        triggerToast('Video successfully uploaded to Turbovio!', 'success');
         refreshActiveTabData();
       } else {
-        triggerToast('Playmate upload failed or could not resolve stream.', 'error');
+        triggerToast('Turbovio upload failed or video is not eligible for fallback.', 'error');
       }
     } catch (err) {
-      console.error('Playmate upload failed:', err);
-      triggerToast('Playmate upload failed.', 'error');
+      console.error('Turbovio upload failed:', err);
+      triggerToast('Turbovio upload failed.', 'error');
     } finally {
-      setPlaymateLoading(null);
+      setTurbovioLoading(null);
     }
   };
 
-  const handlePlaymateUploadAll = async () => {
+  const handleTurbovioUploadAll = async () => {
     try {
-      setPlaymateLoading('all');
-      triggerToast('Starting Playmate batch fallback upload for all flagged/blacklisted videos...', 'info');
-      const res = await fetch('/api/admin/playmate', {
+      setTurbovioLoading('all');
+      triggerToast('Starting Turbovio batch fallback upload for all non-Dailymotion videos...', 'info');
+      const res = await fetch('/api/admin/turbovio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ all: true }),
       });
       const data = await res.json();
       if (data.status === 'success') {
-        triggerToast(`Playmate batch complete! Uploaded ${data.result?.uploaded || 0} videos to mult-audio folder.`, 'success');
+        triggerToast(`Turbovio batch complete! Uploaded ${data.result?.uploaded || 0} fallback videos.`, 'success');
         refreshActiveTabData();
       } else {
-        triggerToast('Playmate batch upload failed.', 'error');
+        triggerToast('Turbovio batch upload failed.', 'error');
       }
     } catch (err) {
-      console.error('Playmate upload all failed:', err);
-      triggerToast('Playmate batch upload failed.', 'error');
+      console.error('Turbovio upload all failed:', err);
+      triggerToast('Turbovio batch upload failed.', 'error');
     } finally {
-      setPlaymateLoading(null);
+      setTurbovioLoading(null);
     }
   };
 
@@ -1168,7 +1227,7 @@ export default function Dashboard() {
         <nav style={{ flex: 1, padding: '16px 10px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
           {[
             { id: 'overview', label: 'Overview', icon: BarChart3, badge: null, badgeColor: null },
-            { id: 'nodes', label: 'Swarm Drives', icon: HardDrive, badge: accounts.length || stats.activeAccounts, badgeColor: null },
+            { id: 'nodes', label: 'Swarm Drives', icon: HardDrive, badge: accounts.length > 0 ? accounts.length : (stats.activeAccounts + stats.quarantinedAccounts), badgeColor: null },
             { id: 'catalog', label: 'Catalog Index', icon: Film, badge: stats.totalTitles, badgeColor: null },
             { 
               id: 'available', 
@@ -2460,9 +2519,9 @@ export default function Dashboard() {
                     {takedownTotal > 0 && (
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                         <button
-                          onClick={handlePlaymateUploadAll}
-                          disabled={playmateLoading === 'all'}
-                          title="Uploads all suspended/blacklisted videos to Playmate hosting (folder: mult-audio)"
+                          onClick={handleTurbovioUploadAll}
+                          disabled={turbovioLoading === 'all'}
+                          title="Uploads only videos that cannot go to Dailymotion (takedown/blacklisted/encoding error) to Turbovio"
                           style={{
                             background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
                             border: 'none',
@@ -2471,16 +2530,16 @@ export default function Dashboard() {
                             borderRadius: '5px',
                             fontSize: '11px',
                             fontWeight: '600',
-                            cursor: playmateLoading === 'all' ? 'not-allowed' : 'pointer',
+                            cursor: turbovioLoading === 'all' ? 'not-allowed' : 'pointer',
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: '5px',
                             boxShadow: '0 2px 8px rgba(124,58,237,0.3)',
-                            opacity: playmateLoading === 'all' ? 0.7 : 1,
+                            opacity: turbovioLoading === 'all' ? 0.7 : 1,
                           }}
                         >
-                          <UploadCloud size={12} className={playmateLoading === 'all' ? 'animate-pulse' : ''} />
-                          <span>{playmateLoading === 'all' ? 'Uploading...' : 'Heal All on Playmate'}</span>
+                          <UploadCloud size={12} className={turbovioLoading === 'all' ? 'animate-pulse' : ''} />
+                          <span>{turbovioLoading === 'all' ? 'Uploading...' : 'Heal All on Turbovio'}</span>
                         </button>
                         <button
                           onClick={handleRequeueAllTakedowns}
@@ -2636,9 +2695,9 @@ export default function Dashboard() {
                                   )
                                 )}
                                 <button
-                                  onClick={() => handlePlaymateUpload(v.id)}
-                                  disabled={playmateLoading === v.id}
-                                  title="Uploads this video directly to Playmate hosting (mult-audio)"
+                                  onClick={() => handleTurbovioUpload(v.id)}
+                                  disabled={turbovioLoading === v.id}
+                                  title="Uploads this non-Dailymotion video directly to Turbovio fallback hosting"
                                   style={{
                                     background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
                                     border: 'none',
@@ -2647,16 +2706,16 @@ export default function Dashboard() {
                                     borderRadius: '3px',
                                     fontSize: '11px',
                                     fontWeight: '600',
-                                    cursor: playmateLoading === v.id ? 'not-allowed' : 'pointer',
+                                    cursor: turbovioLoading === v.id ? 'not-allowed' : 'pointer',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '4px',
                                     boxShadow: '0 2px 6px rgba(124,58,237,0.3)',
-                                    opacity: playmateLoading === v.id ? 0.7 : 1,
+                                    opacity: turbovioLoading === v.id ? 0.7 : 1,
                                   }}
                                 >
-                                  <UploadCloud size={11} className={playmateLoading === v.id ? 'animate-pulse' : ''} />
-                                  <span>{playmateLoading === v.id ? '...' : 'Playmate'}</span>
+                                  <UploadCloud size={11} className={turbovioLoading === v.id ? 'animate-pulse' : ''} />
+                                  <span>{turbovioLoading === v.id ? '...' : 'Turbovio'}</span>
                                 </button>
                                 <button
                                   onClick={() => handleRequeueTakedown(v.id)}
@@ -2844,12 +2903,13 @@ export default function Dashboard() {
               TAB 6: PIPELINE CONTROLS
           ────────────────────────────────────────────────────────── */}
           {activeTab === 'pipeline' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
               {[
                 {
                   id: 'discover',
                   title: '1. Scrape 4KHDHub',
-                  desc: 'Scrapes Korean drama listings and filters Korean + Hindi/Eng tracks.',
+                  desc: 'Scrapes Korean & Chinese drama/movie listings and filters Asian + Hindi/Eng tracks.',
                   btn: 'Run Scraper (1 Page)',
                   action: () => handleTriggerPipeline('discover', { pages: 1 }),
                 },
@@ -2919,6 +2979,92 @@ export default function Dashboard() {
                   </button>
                 </div>
               ))}
+            </div>
+
+            {/* 4KHDHub Asian Coverage Audit Panel */}
+            <div style={{
+              background: '#0c101b',
+              border: '1px solid #1a2234',
+              borderRadius: '8px',
+              padding: '16px',
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+                <div>
+                  <div style={{ fontWeight: '600', fontSize: '13px', color: '#f8fafc' }}>
+                    4KHDHub Asian Catalog Coverage Audit (Korean + Chinese)
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#64748b' }}>
+                    Compares 4KHDHub categories against our database to show exactly what titles are left to ingest.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    onClick={() => handleRunCoverageAudit(5)}
+                    disabled={coverageLoading !== null}
+                    style={{
+                      background: '#131d31',
+                      border: '1px solid #1e293b',
+                      color: '#38bdf8',
+                      padding: '6px 12px',
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      fontWeight: '600',
+                      cursor: coverageLoading !== null ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {coverageLoading === 'scan' ? 'Scanning...' : 'Scan Missing Titles (5p)'}
+                  </button>
+                  <button
+                    onClick={() => handleIngestMissingCoverage(5, 25)}
+                    disabled={coverageLoading !== null}
+                    style={{
+                      background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                      border: 'none',
+                      color: '#ffffff',
+                      padding: '6px 12px',
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      fontWeight: '600',
+                      cursor: coverageLoading !== null ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {coverageLoading === 'ingest' ? 'Ingesting...' : 'Ingest Missing (Up to 25)'}
+                  </button>
+                </div>
+              </div>
+
+              {coverageReport && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: '#cbd5e1' }}>
+                    <span>On 4KHDHub: <strong>{coverageReport.totalUniqueOnSite}</strong></span>
+                    <span>In DB: <strong style={{ color: '#34d399' }}>{coverageReport.alreadyInDb}</strong></span>
+                    <span>Missing: <strong style={{ color: '#fbbf24' }}>{coverageReport.missingCount}</strong></span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+                    {coverageReport.categories.map(c => (
+                      <div key={c.category} style={{ background: '#070a12', border: '1px solid #1a2234', borderRadius: '6px', padding: '8px 10px', fontSize: '11px' }}>
+                        <div style={{ color: '#f8fafc', fontWeight: '600' }}>{c.category}</div>
+                        <div style={{ color: '#64748b', marginTop: '2px' }}>
+                          Site: {c.onSite} • DB: {c.inDb} • <span style={{ color: c.missing > 0 ? '#fbbf24' : '#34d399' }}>Left: {c.missing}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {coverageReport.missingTitles.length > 0 && (
+                    <div style={{ maxHeight: '180px', overflowY: 'auto', background: '#070a12', border: '1px solid #1a2234', borderRadius: '6px', padding: '8px 10px' }}>
+                      <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '6px', fontWeight: '600' }}>
+                        Missing Titles Preview (showing up to 50):
+                      </div>
+                      {coverageReport.missingTitles.slice(0, 50).map(item => (
+                        <div key={item.slug} style={{ fontSize: '11px', color: '#cbd5e1', padding: '2px 0', borderBottom: '1px solid #111827' }}>
+                          <span style={{ color: '#38bdf8' }}>[{item.category}]</span> {item.title} <span style={{ color: '#64748b' }}>({item.slug})</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             </div>
           )}
 

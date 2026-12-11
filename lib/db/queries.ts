@@ -109,7 +109,7 @@ export async function getAllTitles(options: { q?: string; status?: string; kind?
     params.push(options.kind);
   }
 
-  const limit = options.limit || 200;
+  const limit = options.limit || 5000;
   sql += ' ORDER BY id DESC LIMIT ?';
   params.push(limit);
 
@@ -629,8 +629,8 @@ export async function updateVideoUpload(id: number, data: {
   `, [data.dmAccountId, data.dmVideoId, data.dmVideoUrl, data.sourceUrl, data.durationSeconds ?? null, id]);
 }
 
-export async function updatePlaymateVideoUpload(id: number, data: {
-  fileCode: string;
+export async function updateTurbovioVideoUpload(id: number, data: {
+  playCode: string;
   embedUrl: string;
   sourceUrl: string;
   durationSeconds?: number;
@@ -638,7 +638,7 @@ export async function updatePlaymateVideoUpload(id: number, data: {
 }): Promise<void> {
   await dbRun(`
     UPDATE videos SET
-      provider = 'playmate',
+      provider = 'turbovio',
       dm_account_id = NULL,
       dm_video_id = ?,
       dm_video_url = ?,
@@ -651,8 +651,8 @@ export async function updatePlaymateVideoUpload(id: number, data: {
       updated_at = datetime('now')
     WHERE id = ?
   `, [
-    data.fileCode,
-    `https://playmate.to/watch/${data.fileCode}`,
+    data.playCode,
+    data.embedUrl,
     data.embedUrl,
     data.sourceUrl,
     data.durationSeconds ?? null,
@@ -678,17 +678,25 @@ export async function updatePlaymateVideoUpload(id: number, data: {
   }
 }
 
-export async function getPlaymateEligibleVideos(): Promise<VideoRow[]> {
+/**
+ * Strictly returns ONLY videos that cannot go to Dailymotion:
+ * - Parent title is blacklisted (copyright/DMCA)
+ * - Video had a Dailymotion takedown or permanent failure
+ * - Video had an encoding error or exceeded Dailymotion's 3.8GB limit
+ */
+export async function getTurbovioEligibleVideos(): Promise<VideoRow[]> {
   return dbAll<VideoRow>(`
     SELECT v.*, t.title as title_name, t.slug as title_slug, t.status as title_status, t.poster_url as poster_url
     FROM videos v
     JOIN titles t ON v.title_id = t.id
-    WHERE v.upload_status != 'uploaded'
+    WHERE (v.upload_status != 'uploaded' OR v.provider = 'playmate')
       AND (
         t.status = 'blacklisted'
         OR v.upload_status IN ('takedown', 'failed')
         OR v.error_message LIKE '%encoding error%'
         OR v.error_message LIKE '%Auto-healed%'
+        OR v.error_message LIKE '%exceeds 3.8GB%'
+        OR v.error_message LIKE '%cannot go to Dailymotion%'
       )
     ORDER BY t.title, v.season, v.episode
   `);
@@ -808,7 +816,6 @@ export async function getActiveDmAccounts(): Promise<DmAccountRow[]> {
 }
 
 export async function getAllDmAccounts(): Promise<DmAccountRow[]> {
-  await performDailyResetIfNeeded();
   return dbAll<DmAccountRow>('SELECT * FROM dm_accounts ORDER BY id ASC');
 }
 
@@ -921,7 +928,7 @@ export async function getStats(): Promise<{
     }>(`
       SELECT 
         COUNT(*) as totalVideos,
-        COALESCE(SUM(CASE WHEN upload_status = 'uploaded' THEN 1 ELSE 0 END), 0) as uploadedVideos,
+        COALESCE(SUM(CASE WHEN upload_status = 'uploaded' AND dm_video_id IS NOT NULL AND COALESCE(provider, 'dailymotion') != 'playmate' THEN 1 ELSE 0 END), 0) as uploadedVideos,
         COALESCE(SUM(CASE WHEN upload_status = 'pending' THEN 1 ELSE 0 END), 0) as pendingVideos,
         COALESCE(SUM(CASE WHEN upload_status = 'takedown' THEN 1 ELSE 0 END), 0) as takedownVideos,
         COALESCE(SUM(CASE WHEN upload_status = 'failed' THEN 1 ELSE 0 END), 0) as failedVideos,

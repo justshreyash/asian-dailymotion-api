@@ -21,11 +21,13 @@ export async function GET(
   const title = await getTitleByTmdbId(tmdbId);
   const video = await getVideoByLookup(tmdbId, season, episode);
 
-  // 1. Video is already uploaded and ready (check first before title blacklist)
-  if (video && video.upload_status === 'uploaded' && video.dm_video_id) {
-    const isPlaymate = video.provider === 'playmate' || video.dm_video_url?.includes('playmate.to');
-    const embedUrl = video.embed_url || (isPlaymate
-      ? `https://playmate.to/embed/${video.dm_video_id}`
+  // 1. Video is already uploaded and ready (check first before title blacklist; exclude dead playmate)
+  const isDeadPlaymate = video && (video.provider === 'playmate' || video.dm_video_url?.includes('playmate.to'));
+  if (video && video.upload_status === 'uploaded' && video.dm_video_id && !isDeadPlaymate) {
+    const isTurbovio = video.provider === 'turbovio' || video.dm_video_url?.includes('turbovio.com');
+    const playerBase = (process.env.TURBOVIO_PLAYER_DOMAIN || 'https://turbovio.com/e').replace(/\/+$/, '');
+    const embedUrl = video.embed_url || (isTurbovio
+      ? `${playerBase}/${video.dm_video_id}`
       : `https://geo.dailymotion.com/player.html?video=${video.dm_video_id}`);
 
     return NextResponse.json({
@@ -34,7 +36,7 @@ export async function GET(
       season,
       episode,
       status: 'ready',
-      provider: isPlaymate ? 'playmate' : 'dailymotion',
+      provider: isTurbovio ? 'turbovio' : 'dailymotion',
       is_movie: false,
       is_on_air: Boolean(title?.is_on_air),
       airing_status: title?.airing_status || 'Ended',
