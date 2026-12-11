@@ -34,10 +34,9 @@ jobs:
       - name: TypeScript Type Checking
         run: npx tsc --noEmit
 
-      - name: Build Next.js Production App
+      - name: Build Vite + Nitro Production App
         run: npm run build
         env:
-          NEXT_TELEMETRY_DISABLED: 1
           TURSO_DATABASE_URL: libsql://dummy-ci-db.turso.io
           TURSO_AUTH_TOKEN: dummy_ci_token
           TMDB_API_KEY: dummy_tmdb_key

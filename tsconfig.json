@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "ES2017",
+    "target": "ES2020",
     "lib": ["dom", "dom.iterable", "esnext"],
     "allowJs": true,
     "skipLibCheck": true,
@@ -11,13 +11,13 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "incremental": true,
-    "plugins": [{ "name": "next" }],
     "paths": {
-      "@/*": ["./*"]
+      "@/*": ["./*"],
+      "h3": ["./node_modules/nitropack/node_modules/h3"]
     }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules", "fourkhdhub", "scripts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "server/**/*.ts", "lib/**/*.ts", "nitro.config.ts", "vite.config.ts"],
+  "exclude": ["node_modules", "fourkhdhub", "scripts", ".nitro", ".output", "public"]
 }

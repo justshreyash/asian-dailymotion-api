@@ -3,8 +3,12 @@ node_modules/
 .pnp
 .pnp.js
 
-# Next.js Build
+# Nitro & Vite Build
 .next/
+.nitro/
+.output/
+.vercel/
+public/
 out/
 build/
 dist/
