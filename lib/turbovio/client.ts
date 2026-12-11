@@ -47,7 +47,7 @@ export class TurbovioClient {
     this.apiKey = apiKey || process.env.TURBOVIO_API || process.env.TURBOVIO_API_KEY || '';
     const rawDomain = playerDomain || process.env.TURBOVIO_PLAYER_DOMAIN || 'https://turbovio.com/e';
     this.playerDomain = rawDomain.replace(/\/+$/, '');
-    this.folder = folder || process.env.TURBOVIO_FOLDER || 'mult-audio';
+    this.folder = folder || process.env.TURBOVIO_FOLDER || '';
 
     if (!this.apiKey) {
       throw new Error('TURBOVIO_API is not configured in environment variables');
@@ -86,7 +86,7 @@ export class TurbovioClient {
         body: JSON.stringify({
           url: directUrl,
           ...(options.title ? { title: options.title } : {}),
-          ...(options.folder || this.folder ? { folder: options.folder || this.folder } : {}),
+          ...((options.folder || this.folder) ? { folder: options.folder || this.folder } : {}),
         }),
         signal: controller.signal,
       });

@@ -141,7 +141,7 @@ export default function Dashboard() {
   const [authLoading, setAuthLoading] = useState(false);
 
   // Active Tab
-  const [activeTab, setActiveTab] = useState<'overview' | 'nodes' | 'catalog' | 'available' | 'takedowns' | 'pipeline'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'nodes' | 'catalog' | 'cards' | 'available' | 'takedowns' | 'pipeline'>('overview');
   
   // Global Stats & Accounts (Lightweight Polling)
   const [stats, setStats] = useState<StatsData>({
@@ -193,6 +193,17 @@ export default function Dashboard() {
   // Takedowns & Health Scan State
   const [healthScanLoading, setHealthScanLoading] = useState(false);
   const [healthScanSummary, setHealthScanSummary] = useState<any>(null);
+
+  // 4. Title Cards (Available vs Missing Eps) State
+  const [titleCards, setTitleCards] = useState<any[]>([]);
+  const [cardsPage, setCardsPage] = useState(1);
+  const [cardsTotal, setCardsTotal] = useState(0);
+  const [cardsTotalPages, setCardsTotalPages] = useState(1);
+  const [cardsSearch, setCardsSearch] = useState('');
+  const [cardsKind, setCardsKind] = useState<'all' | 'series' | 'movie'>('all');
+  const [cardsFilter, setCardsFilter] = useState<'all' | 'has_available' | 'has_missing'>('all');
+  const [cardsLoading, setCardsLoading] = useState(false);
+  const [selectedTitleCard, setSelectedTitleCard] = useState<any | null>(null);
 
   // Copy Feedback & Timeframe
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -326,13 +337,47 @@ export default function Dashboard() {
     }
   }, [takedownPage, takedownLimit]);
 
+  const fetchTitleCards = useCallback(async (
+    page = cardsPage,
+    q = cardsSearch,
+    kind = cardsKind,
+    filter = cardsFilter
+  ) => {
+    try {
+      setCardsLoading(true);
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: '24',
+        q,
+        kind,
+        filter,
+      });
+      const res = await fetch(`/api/admin/title-cards?${params.toString()}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setTitleCards(data.cards || []);
+        setCardsTotal(data.total || 0);
+        setCardsTotalPages(data.totalPages || 1);
+        setCardsPage(data.page || 1);
+      }
+    } catch (err) {
+      console.error('Fetch title cards failed:', err);
+    } finally {
+      setCardsLoading(false);
+    }
+  }, [cardsPage, cardsSearch, cardsKind, cardsFilter]);
+
   // 5. Consolidated Tab Refresh Dispatcher
   const refreshActiveTabData = useCallback(() => {
     fetchStats();
     if (activeTab === 'catalog') fetchCatalog();
+    else if (activeTab === 'cards') fetchTitleCards();
     else if (activeTab === 'available') fetchVideos();
     else if (activeTab === 'takedowns') fetchTakedowns();
-  }, [activeTab, fetchStats, fetchCatalog, fetchVideos, fetchTakedowns]);
+  }, [activeTab, fetchStats, fetchCatalog, fetchTitleCards, fetchVideos, fetchTakedowns]);
 
   // Check auth silently on mount
   useEffect(() => {
@@ -353,6 +398,8 @@ export default function Dashboard() {
     if (!isAuthenticated) return;
     if (activeTab === 'catalog') {
       fetchCatalog(1);
+    } else if (activeTab === 'cards') {
+      fetchTitleCards(1);
     } else if (activeTab === 'available') {
       fetchVideos(1);
     } else if (activeTab === 'takedowns') {
@@ -593,6 +640,12 @@ export default function Dashboard() {
   };
 
   const [turbovioLoading, setTurbovioLoading] = useState<number | 'all' | null>(null);
+  const [turbovioLastAttempt, setTurbovioLastAttempt] = useState<{
+    videoId: number | 'all';
+    ok: boolean;
+    durationText: string;
+    message: string;
+  } | null>(null);
   const [coverageLoading, setCoverageLoading] = useState<'scan' | 'ingest' | null>(null);
   const [coverageReport, setCoverageReport] = useState<{
     scannedAt: string;
@@ -654,6 +707,8 @@ export default function Dashboard() {
   };
 
   const handleTurbovioUpload = async (videoId: number) => {
+    const startedAt = Date.now();
+    const fmt = (ms: number) => ms >= 60000 ? `${Math.floor(ms / 60000)}m ${((ms % 60000) / 1000).toFixed(1)}s` : `${(ms / 1000).toFixed(1)}s`;
     try {
       setTurbovioLoading(videoId);
       triggerToast('Dispatching non-Dailymotion video to Turbovio fallback hosting...', 'info');
@@ -663,22 +718,32 @@ export default function Dashboard() {
         credentials: 'include',
         body: JSON.stringify({ videoIds: [videoId] }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const durationText = data.result?.totalDurationText || fmt(Date.now() - startedAt);
       if (data.status === 'success' && data.result?.uploaded > 0) {
-        triggerToast('Video successfully uploaded to Turbovio!', 'success');
+        const msg = `Uploaded to Turbovio in ${durationText}!`;
+        setTurbovioLastAttempt({ videoId, ok: true, durationText, message: msg });
+        triggerToast(msg, 'success');
         refreshActiveTabData();
       } else {
-        triggerToast('Turbovio upload failed or video is not eligible for fallback.', 'error');
+        const detailErr = data.result?.details?.[0]?.error || data.error || `HTTP ${res.status} — timed out or ineligible`;
+        const msg = `Took ${durationText}: ${detailErr}`;
+        setTurbovioLastAttempt({ videoId, ok: false, durationText, message: msg });
+        triggerToast(msg, 'error');
       }
     } catch (err) {
-      console.error('Turbovio upload failed:', err);
-      triggerToast('Turbovio upload failed.', 'error');
+      const durationText = fmt(Date.now() - startedAt);
+      const msg = `Took ${durationText}: ${(err as Error).message || 'Network/timeout error'}`;
+      setTurbovioLastAttempt({ videoId, ok: false, durationText, message: msg });
+      triggerToast(msg, 'error');
     } finally {
       setTurbovioLoading(null);
     }
   };
 
   const handleTurbovioUploadAll = async () => {
+    const startedAt = Date.now();
+    const fmt = (ms: number) => ms >= 60000 ? `${Math.floor(ms / 60000)}m ${((ms % 60000) / 1000).toFixed(1)}s` : `${(ms / 1000).toFixed(1)}s`;
     try {
       setTurbovioLoading('all');
       triggerToast('Starting Turbovio batch fallback upload for all non-Dailymotion videos...', 'info');
@@ -688,16 +753,23 @@ export default function Dashboard() {
         credentials: 'include',
         body: JSON.stringify({ all: true }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const durationText = data.result?.totalDurationText || fmt(Date.now() - startedAt);
       if (data.status === 'success') {
-        triggerToast(`Turbovio batch complete! Uploaded ${data.result?.uploaded || 0} fallback videos.`, 'success');
+        const msg = `Batch took ${durationText}: ${data.result?.uploaded || 0} uploaded, ${data.result?.failed || 0} failed.`;
+        setTurbovioLastAttempt({ videoId: 'all', ok: (data.result?.failed || 0) === 0, durationText, message: msg });
+        triggerToast(msg, 'success');
         refreshActiveTabData();
       } else {
-        triggerToast('Turbovio batch upload failed.', 'error');
+        const msg = `Batch took ${durationText}: ${data.error || `HTTP ${res.status}`}`;
+        setTurbovioLastAttempt({ videoId: 'all', ok: false, durationText, message: msg });
+        triggerToast(msg, 'error');
       }
     } catch (err) {
-      console.error('Turbovio upload all failed:', err);
-      triggerToast('Turbovio batch upload failed.', 'error');
+      const durationText = fmt(Date.now() - startedAt);
+      const msg = `Batch took ${durationText}: ${(err as Error).message || 'Network/timeout error'}`;
+      setTurbovioLastAttempt({ videoId: 'all', ok: false, durationText, message: msg });
+      triggerToast(msg, 'error');
     } finally {
       setTurbovioLoading(null);
     }
@@ -1229,6 +1301,7 @@ export default function Dashboard() {
             { id: 'overview', label: 'Overview', icon: BarChart3, badge: null, badgeColor: null },
             { id: 'nodes', label: 'Swarm Drives', icon: HardDrive, badge: accounts.length > 0 ? accounts.length : (stats.activeAccounts + stats.quarantinedAccounts), badgeColor: null },
             { id: 'catalog', label: 'Catalog Index', icon: Film, badge: stats.totalTitles, badgeColor: null },
+            { id: 'cards', label: 'Title Cards', icon: Layers, badge: null, badgeColor: null },
             { 
               id: 'available', 
               label: 'Available Videos', 
@@ -2002,6 +2075,147 @@ export default function Dashboard() {
           )}
 
           {/* ─────────────────────────────────────────────────────────
+              TAB 3B: TITLE CARDS (AVAILABLE & MISSING EPS + MODAL)
+          ────────────────────────────────────────────────────────── */}
+          {activeTab === 'cards' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between', background: '#0c101b', border: '1px solid #1a2234', borderRadius: '8px', padding: '12px 14px' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                  <div style={{ position: 'relative' }}>
+                    <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
+                    <input
+                      type="text"
+                      value={cardsSearch}
+                      onChange={e => setCardsSearch(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') fetchTitleCards(1, cardsSearch, cardsKind, cardsFilter); }}
+                      placeholder="Search title or TMDB ID..."
+                      style={{ background: '#070a12', border: '1px solid #1e293b', borderRadius: '5px', padding: '6px 10px 6px 28px', color: '#f8fafc', fontSize: '12px', width: '220px' }}
+                    />
+                  </div>
+                  <select
+                    value={cardsKind}
+                    onChange={e => { const v = e.target.value as any; setCardsKind(v); fetchTitleCards(1, cardsSearch, v, cardsFilter); }}
+                    style={{ background: '#070a12', border: '1px solid #1e293b', borderRadius: '5px', padding: '6px 10px', color: '#cbd5e1', fontSize: '12px' }}
+                  >
+                    <option value="all">All Types</option>
+                    <option value="series">Series</option>
+                    <option value="movie">Movies</option>
+                  </select>
+                  <select
+                    value={cardsFilter}
+                    onChange={e => { const v = e.target.value as any; setCardsFilter(v); fetchTitleCards(1, cardsSearch, cardsKind, v); }}
+                    style={{ background: '#070a12', border: '1px solid #1e293b', borderRadius: '5px', padding: '6px 10px', color: '#cbd5e1', fontSize: '12px' }}
+                  >
+                    <option value="all">All Titles</option>
+                    <option value="has_available">Has Available Eps</option>
+                    <option value="has_missing">Has Missing Eps</option>
+                  </select>
+                  <button
+                    onClick={() => fetchTitleCards(1, cardsSearch, cardsKind, cardsFilter)}
+                    style={{ background: '#131d31', border: '1px solid #1e293b', color: '#38bdf8', padding: '6px 12px', borderRadius: '5px', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div style={{ fontSize: '12px', color: '#64748b' }}>
+                  Showing {titleCards.length} of {cardsTotal} titles
+                </div>
+              </div>
+
+              {cardsLoading ? (
+                <div style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>Loading title cards...</div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '14px' }}>
+                  {titleCards.map(card => {
+                    const pct = card.totalEpisodes > 0 ? Math.min(100, Math.round((card.availableCount / card.totalEpisodes) * 100)) : 0;
+                    return (
+                      <div
+                        key={card.id}
+                        onClick={() => setSelectedTitleCard(card)}
+                        style={{
+                          background: '#0c101b',
+                          border: '1px solid #1a2234',
+                          borderRadius: '8px',
+                          overflow: 'hidden',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          transition: 'border-color 0.15s ease',
+                        }}
+                      >
+                        <div style={{ height: '130px', background: '#070a12', position: 'relative', overflow: 'hidden' }}>
+                          {card.posterUrl ? (
+                            <img src={card.posterUrl} alt={card.title} style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.85 }} />
+                          ) : (
+                            <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#334155' }}>
+                              <Film size={28} />
+                            </div>
+                          )}
+                          <span style={{
+                            position: 'absolute', top: '8px', left: '8px',
+                            background: 'rgba(9,13,22,0.85)', border: '1px solid #1e293b',
+                            color: '#38bdf8', fontSize: '10px', fontWeight: '700',
+                            padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase',
+                          }}>
+                            {card.kind} {card.year ? `• ${card.year}` : ''}
+                          </span>
+                        </div>
+                        <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
+                          <div style={{ fontWeight: '600', fontSize: '13px', color: '#f8fafc', lineHeight: '1.3' }}>
+                            {card.title}
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '11px' }}>
+                            <span style={{ background: 'rgba(16,185,129,0.15)', color: '#34d399', padding: '2px 7px', borderRadius: '4px', fontWeight: '600' }}>
+                              {card.availableCount} Available
+                            </span>
+                            <span style={{ background: card.missingCount > 0 ? 'rgba(245,158,11,0.15)' : 'rgba(100,116,139,0.15)', color: card.missingCount > 0 ? '#fbbf24' : '#94a3b8', padding: '2px 7px', borderRadius: '4px', fontWeight: '600' }}>
+                              {card.missingCount} Missing
+                            </span>
+                            {card.takedownCount > 0 && (
+                              <span style={{ background: 'rgba(239,68,68,0.15)', color: '#f87171', padding: '2px 7px', borderRadius: '4px', fontWeight: '600' }}>
+                                {card.takedownCount} Takedown
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ marginTop: 'auto' }}>
+                            <div style={{ height: '4px', background: '#1a2234', borderRadius: '2px', overflow: 'hidden' }}>
+                              <div style={{ width: `${pct}%`, height: '100%', background: pct === 100 ? '#10b981' : '#38bdf8' }} />
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#64748b', marginTop: '4px' }}>
+                              <span>TMDB: {card.tmdbId}</span>
+                              <span>{card.availableCount} / {card.totalEpisodes} ({pct}%)</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {cardsTotalPages > 1 && (
+                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
+                  <button
+                    disabled={cardsPage <= 1}
+                    onClick={() => fetchTitleCards(cardsPage - 1)}
+                    style={{ background: '#0c101b', border: '1px solid #1e293b', color: '#cbd5e1', padding: '5px 10px', borderRadius: '4px', cursor: cardsPage <= 1 ? 'not-allowed' : 'pointer' }}
+                  >
+                    Prev
+                  </button>
+                  <span style={{ fontSize: '12px', color: '#94a3b8' }}>Page {cardsPage} / {cardsTotalPages}</span>
+                  <button
+                    disabled={cardsPage >= cardsTotalPages}
+                    onClick={() => fetchTitleCards(cardsPage + 1)}
+                    style={{ background: '#0c101b', border: '1px solid #1e293b', color: '#cbd5e1', padding: '5px 10px', borderRadius: '4px', cursor: cardsPage >= cardsTotalPages ? 'not-allowed' : 'pointer' }}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ─────────────────────────────────────────────────────────
               TAB 4: AVAILABLE VIDEOS (DIRECT STREAM & DATA URL ENDPOINTS)
           ────────────────────────────────────────────────────────── */}
           {activeTab === 'available' && (
@@ -2584,6 +2798,46 @@ export default function Dashboard() {
                   </div>
                 ) : (
                   <>
+                    {turbovioLastAttempt && (
+                      <div style={{
+                        margin: '10px 12px',
+                        padding: '10px 14px',
+                        borderRadius: '6px',
+                        background: turbovioLastAttempt.ok ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)',
+                        border: `1px solid ${turbovioLastAttempt.ok ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.35)'}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        fontSize: '12px',
+                      }}>
+                        <span style={{ color: turbovioLastAttempt.ok ? '#34d399' : '#fca5a5' }}>
+                          <strong>Turbovio ({turbovioLastAttempt.durationText}):</strong> {turbovioLastAttempt.message} (Auto-retries daily via cron)
+                        </span>
+                        {!turbovioLastAttempt.ok && (
+                          <button
+                            onClick={() => turbovioLastAttempt.videoId === 'all' ? handleTurbovioUploadAll() : handleTurbovioUpload(turbovioLastAttempt.videoId)}
+                            disabled={turbovioLoading !== null}
+                            style={{
+                              background: '#7c3aed',
+                              border: 'none',
+                              color: '#ffffff',
+                              padding: '4px 10px',
+                              borderRadius: '4px',
+                              fontSize: '11px',
+                              fontWeight: '600',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                            }}
+                          >
+                            <RotateCcw size={11} />
+                            <span>Retry</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
                       <thead>
                         <tr style={{ background: '#0f1422', color: '#64748b', borderBottom: '1px solid #1a2234' }}>
@@ -3299,6 +3553,164 @@ export default function Dashboard() {
               >
                 Close
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: TITLE EPISODE LINKS */}
+      {selectedTitleCard && (
+        <div
+          onClick={() => setSelectedTitleCard(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.75)',
+            backdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              background: '#0c101b',
+              border: '1px solid #1e293b',
+              borderRadius: '10px',
+              width: '100%',
+              maxWidth: '760px',
+              maxHeight: '85vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #1a2234', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '15px', fontWeight: '700', color: '#f8fafc' }}>
+                  {selectedTitleCard.title} {selectedTitleCard.year ? `(${selectedTitleCard.year})` : ''}
+                </div>
+                <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '3px', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <span>TMDB: {selectedTitleCard.tmdbId}</span>
+                  <span style={{ color: '#34d399' }}>Available: {selectedTitleCard.availableCount}</span>
+                  <span style={{ color: '#fbbf24' }}>Missing: {selectedTitleCard.missingCount}</span>
+                  <button
+                    onClick={() => handleCopy(`${window.location.origin}${selectedTitleCard.apiSummaryPath}`, `summary-${selectedTitleCard.id}`, 'Copied API summary URL!')}
+                    style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', padding: 0, fontSize: '11px' }}
+                  >
+                    Copy {selectedTitleCard.apiSummaryPath}
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <button
+                  onClick={() => {
+                    const links = selectedTitleCard.episodes
+                      .filter((ep: any) => ep.embedUrl)
+                      .map((ep: any) => `${selectedTitleCard.kind === 'movie' ? 'Movie' : `S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`}: ${ep.embedUrl}`)
+                      .join('\n');
+                    if (links) handleCopy(links, `all-${selectedTitleCard.id}`, 'Copied all available embed links!');
+                    else triggerToast('No available links to copy yet.', 'info');
+                  }}
+                  style={{ background: '#131d31', border: '1px solid #1e293b', color: '#38bdf8', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: '600', cursor: 'pointer' }}
+                >
+                  Copy All Links
+                </button>
+                <button
+                  onClick={() => setSelectedTitleCard(null)}
+                  style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer' }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div style={{ padding: '14px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {selectedTitleCard.episodes.map((ep: any) => {
+                const epLabel = selectedTitleCard.kind === 'movie'
+                  ? 'Movie'
+                  : `S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`;
+                return (
+                  <div
+                    key={`${ep.season}-${ep.episode}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      padding: '8px 12px',
+                      background: '#070a12',
+                      border: '1px solid #1a2234',
+                      borderRadius: '6px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <span style={{ fontWeight: '700', color: '#f8fafc', minWidth: '58px' }}>{epLabel}</span>
+                      <span style={{
+                        fontSize: '10px',
+                        fontWeight: '700',
+                        padding: '2px 7px',
+                        borderRadius: '4px',
+                        textTransform: 'uppercase',
+                        background: ep.status === 'uploaded' ? 'rgba(16,185,129,0.15)' : ep.status === 'takedown' ? 'rgba(239,68,68,0.15)' : 'rgba(245,158,11,0.15)',
+                        color: ep.status === 'uploaded' ? '#34d399' : ep.status === 'takedown' ? '#f87171' : '#fbbf24',
+                      }}>
+                        {ep.status === 'uploaded' ? `${ep.provider || 'dailymotion'}` : ep.status}
+                      </span>
+                      {ep.embedUrl && (
+                        <a
+                          href={ep.embedUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: '#38bdf8', fontSize: '11px', textDecoration: 'none', maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
+                          {ep.embedUrl}
+                        </a>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {ep.embedUrl && (
+                        <>
+                          <button
+                            onClick={() => handleCopy(ep.embedUrl, `emb-${ep.season}-${ep.episode}`, `Copied ${epLabel} embed URL!`)}
+                            style={{ background: '#131d31', border: '1px solid #1e293b', color: '#cbd5e1', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', cursor: 'pointer' }}
+                          >
+                            Copy Embed
+                          </button>
+                          <a
+                            href={ep.watchUrl || ep.embedUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ background: '#131d31', border: '1px solid #1e293b', color: '#38bdf8', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', textDecoration: 'none' }}
+                          >
+                            Open
+                          </a>
+                        </>
+                      )}
+                      <button
+                        onClick={() => handleCopy(`${window.location.origin}${ep.apiPath}`, `api-${ep.season}-${ep.episode}`, `Copied ${ep.apiPath}!`)}
+                        style={{ background: '#0f172a', border: '1px solid #1e293b', color: '#94a3b8', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', cursor: 'pointer' }}
+                      >
+                        API
+                      </button>
+                      {ep.videoId && (ep.status === 'takedown' || ep.status === 'failed') && (
+                        <button
+                          onClick={() => handleTurbovioUpload(ep.videoId)}
+                          disabled={turbovioLoading === ep.videoId}
+                          style={{ background: '#6d28d9', border: 'none', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '600', cursor: 'pointer' }}
+                        >
+                          {turbovioLoading === ep.videoId ? '...' : 'Turbovio'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
